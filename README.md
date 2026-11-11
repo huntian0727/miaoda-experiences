@@ -1,107 +1,95 @@
-# 妙搭搭建技能与工程经验
+# 妙搭搭建技能与经验
 
-维护一个技能：`miaoda-build-assistant`（妙搭搭建助手）。它解决一个具体问题——**代码改了，预览环境怎么真的生效，以及怎么证明生效了**。
+一个技能 + 一份经验库，解决同一个问题：**在妙搭（aiforce.run）上改代码，怎么让预览环境真的生效，以及怎么证明它生效了。**
 
-当前版本 **0.4.0**：技能源码 [skills/miaoda-build-assistant/SKILL.md](skills/miaoda-build-assistant/SKILL.md) · 发布包 [packages/miaoda-build-assistant-0.4.0.zip](packages/miaoda-build-assistant-0.4.0.zip) · 校验值 [packages/SHA256SUMS](packages/SHA256SUMS) · 变更记录 [CHANGELOG.md](CHANGELOG.md)
+当前版本 **1.0.0** · [技能源码](skills/miaoda-build-assistant/SKILL.md) · [发布包](packages/miaoda-build-assistant-1.0.0.zip) · [校验值](packages/SHA256SUMS) · [经验库](experiences/README.md)
 
-**[提交一条经验](https://github.com/huntian0727/miaoda-experiences/issues/new/choose)** · [浏览经验](https://github.com/huntian0727/miaoda-experiences/issues)
+## 先说结论
 
-## 核心结论
+妙搭预览沙箱**不会因为 `git push` 而拉代码**，沙箱里也**没有 git 凭证**。所以「改完代码页面没动」不是缓存问题，是改动根本没进沙箱。
 
-妙搭的预览沙箱**不会因为 `git push` 重新拉代码**，而且**沙箱里没有 git 凭证**（`git remote` 为空，`git fetch` 直接报 `could not read Username ... terminal prompts disabled`）。
+可行路径只有一条：
 
-所以落地改动的最小路径不是 git，而是：**本地写好文件 → 借预览页自身的登录/CSRF 会话 POST 到 `/api/dev/write-files` → vite HMR / `nest --watch` 自动生效**。全程不重启沙箱、不需要人工点按钮。首次需要一次冷启动把接口装进沙箱，之后不再需要。
+```
+本地文件 → POST /api/dev/write-files → 写沙箱工作区 → vite HMR / nest --watch 自动生效
+```
 
-| 路径 | 结论 |
-|------|------|
-| `git push` + 沙箱自动 pull | ❌ 沙箱不会自动 pull |
-| 沙箱内 `git fetch` / 把编辑器 Pull 当可自动化步骤 | ❌ 无凭证，无法在沙箱内执行 |
-| `miaoda-cli app sync` / `deploy` | ❌ 打包上传，不是热更新，会覆盖工作区 |
-| `POST /api/dev/write-files` | ✅ 直写磁盘，秒级生效，零人工 |
+不重启沙箱，不需要人在编辑器里点按钮。首次需要一次冷启动把接口装进去，之后不再需要。
 
-## 快速开始
+## 30 秒上手
 
 ```bash
-# 1) 装到本机用户级（或直接复制到项目的 .agents/skills/）
+# 1) 装技能（WorkBuddy 用户级；也可直接复制到项目的 .agents/skills/）
 node skills/miaoda-build-assistant/scripts/install.cjs
 
-# 2) 第一次：把 dev-sync 控制器提交并 push，然后在妙搭编辑器手动重启一次沙箱
-#    接口契约与服务端实现见 skills/miaoda-build-assistant/references/deploy-write-files.md
+# 2) 首次：把 reference/deploy.md 里的 DevSyncController 提交、push，然后在编辑器重启一次沙箱
 
-# 3) 常驻浏览器宿主（用已登录的 Chrome 会话）
-node skills/miaoda-build-assistant/scripts/chrome_host.cjs
+# 3) 常驻浏览器宿主（复用已登录的 Chrome）
+node skills/miaoda-build-assistant/scripts/host.cjs
 
 # 4) 之后每次改动
-node skills/miaoda-build-assistant/scripts/push_files.cjs \
-  --base <app_id> --root . client/src/pages/foo/Foo.tsx
+node skills/miaoda-build-assistant/scripts/push.cjs --base <app_id> --root . client/src/pages/foo/Foo.tsx
 
-# 5) 验证线上确实是新代码
-node skills/miaoda-build-assistant/scripts/probe.cjs \
-  --base <app_id> --root . --file client/src/pages/foo/Foo.tsx --marker <本次新增的标识符>
+# 5) 证明线上是新代码
+node skills/miaoda-build-assistant/scripts/probe.cjs --base <app_id> --root . \
+  --file client/src/pages/foo/Foo.tsx --marker <本次新增的标识符>
 ```
 
-依赖：Node ≥ 22、Git、Playwright（本机 Chrome），无 npm 依赖。
+依赖：Node ≥ 22、Git、Playwright（用本机 Chrome）。技能自包含，无 npm 依赖。
 
-## 目录结构
+## 仓库结构
 
 ```text
-skills/miaoda-build-assistant/   技能源码（唯一真相）
-  SKILL.md                       路由、环境事实、主流程、红线
-  references/                    部署契约、排障、判据强度、被推翻结论、宿主用法、平台约定
-  scripts/                       chrome_host / send / push_files / probe / install
-packages/                        可下载发布包 + SHA256
-schemas/experience.schema.json   经验记录的结构化字段
-tests/                           技能完整性与防回潮检查（node --test）
-Issues                           异常、成功方法与改进讨论
+skills/miaoda-build-assistant/    技能（唯一真相）
+  SKILL.md                        流程、环境事实、判据、红线
+  reference/
+    deploy.md                     write-files 契约 + 服务端实现 + 安全守卫
+    verify.md                     判据强度、排障表、浏览器宿主
+    platform.md                   环境区分、红线、多维表取数、平台自带技能
+  scripts/                        host / send / push / probe / install / lib
+experiences/                      经验库：一条一个有证据的坑
+packages/                         发布包 + SHA256
+tests/                            node --test（单测 + 仓库完整性）
 ```
 
-## 0.4.0 做了什么
+## 技能里有什么
 
-这一版的主要工作是**删**。仓库里积累的经验有相当一部分已被后续实测推翻，留着比没有更危险——它们会让人在错误的方向上耗时间，或者把假信号当成验证通过。
+- **两条堵死的替代方案**：git 同步、`miaoda-cli sync/deploy`，经验库里写了证据，省得后人再试一遍。
+- **一套判据**：什么能证明代码生效、什么只是看起来成功。模块长度、`dirty`、截图都标了失效条件。
+- **可跑的工具**：宿主带单实例锁；推送脚本自动切页、结束回原页面；探测脚本先核对标记是否存在，避免把「标记选错」误报成「线上是旧代码」。
+- **硬红线**：不用平台内置 AI、不碰发布命令、运维接口生产必须 403。
 
-| 旧结论 | 实测 | 处置 |
-|--------|------|------|
-| 本地 push 后在编辑器里原生 Pull 即为云端同步主线，技能提供 `cloud-sync` | 沙箱 `remotes: []`、无凭证，`git fetch` 报 `could not read Username` | 整条 git 同步主线删除，改为 `write-files` |
-| `sync-status.subject` 以 `Merge branch` 开头 = 平台合并提交 | 实测 `subject` 是普通业务提交说明 | 删除该推断，只保留 `branch`/`head`/`dirty` |
-| 推送前 `dirty` 应为 0，变 1 即证明落盘 | 本地干净，沙箱基线 `dirty=15` | 改为「记基线取差值」 |
-| 写前写后模块长度变化 = 内容确实变了 | 同内容重写（md5 未变）长度 8660 → 8764 | 长度降级为旁证，只认标记命中 |
-| 自建 `/__miaoda_dev_build_identity__` 端点核对版本 | 可用但需向业务项目注入 vite 插件，且只描述磁盘源码 | 降级为可选方案，默认用模块标记 |
-| 技能内置自动归档 CLI 创建 Issue | 与旧技能名/schema 强耦合，且让未复现记录看起来像已验证 | 移除，改为人工/agent 起草后提交 |
-| 推送后可直接做 DOM 验证 | 脚本为躲开整页 reload 会停在 JSON 页，`eval` 读到空 DOM 且不报错 | 脚本自动回原页，文档标注该陷阱 |
+## 经验库
 
-旧技能 `miaoda-delivery`（git 交割、飞书 CLI 自更新安装器、自动归档）已整目录删除；历史版本见 Git 历史。
+[`experiences/`](experiences/README.md) 里每条都是「现象 + 试过什么 + 证据 + 适用边界 + 复核方式」，带日期与状态：
 
-同时修掉两个自身缺陷：
+| 条目 | 内容 |
+|---|---|
+| 不重启沙箱落地改动 | 核心链路与实测数据 |
+| 沙箱没有 git 凭证 | 五步证据链，含原始报错 |
+| 四个骗人的验证信号 | 长度漂移、`dirty` 基线、JSON 页、截图 |
+| 两个宿主互相踩踏 | 随机失败的根因与锁 |
+| 多维表人员字段 | `id` 即 `open_id`，可直连 |
 
-- `probe.cjs` 先核对标记在本地文件里是否存在，缺标记时判「标记不可用」而不是「线上是旧代码」。
-  触发原因见 `references/deprecated-claims.md`：旧文档的自检示例把 `createRoot` 配到了 `app.tsx`。
-- `push_files.cjs` 投递完成后自动回到原页面。
+投稿走 [Issue](https://github.com/huntian0727/miaoda-experiences/issues/new/choose)，或复制 [`experiences/_template.md`](experiences/_template.md) 提 PR。
+公开仓库：提交前移除凭证、应用标识、租户域名、个人信息与业务数据。没有证据的结论会先留在 Issue 里等复现。
 
-## 证据与验证范围
+## 验证范围
 
-结论来自真实预览环境（`app_xxx`，分支 `sprint/default`）。2026-11-11 的状态快照：
+结论来自真实预览环境（分支 `sprint/default`）。2026-11-11 的沙箱状态：
 
 ```json
-{ "branch": "sprint/default",
-  "head": "65870e9c...",
-  "subject": "合并远端分支并修复启动失败",
+{ "branch": "sprint/default", "head": "65870e9c...", "subject": "合并远端分支并修复启动失败",
   "dirty": 15, "cwd": "/home/gem/workspace/code", "remotes": [] }
 ```
 
-- `probe.cjs` 对 `client/src/index.tsx` 的 `createRoot` 命中（线上已是新代码）；对不存在的标记输出「⚠️ 标记不可用」。
-- `push_files.cjs` 同内容重写 `client/src/index.tsx`：HTTP **201**、`written` 1 个、`dirty` 基线不变、自动回到原页面。
-- 同一操作中模块长度 8660 → 8764，本地 md5 未变 —— 长度不能作为内容判据。
+- `probe.cjs` 对真实标记命中、对不存在的标记输出「不可用」，判定不恒真也不恒假。
+- `push.cjs` 同内容重写返回 **HTTP 201**、`dirty` 基线不变、自动回原页面。
+- 同一操作中模块长度 8660 → 8764（本地 md5 未变）；换一轮重做同样操作，长度又 `8764 → 8764` 没变。漂移不确定发生，长度因此被降级为旁证。
 
-未验证或不可验证的部分写在技能文档的已知局限里：服务端文件没有等价的模块内容校验、`write-files` 不能删除文件、首次仍需一次冷启动、沙箱休眠无法由脚本唤醒。
-
-## 提交经验
-
-Issue 是唯一投稿入口，公开可读，普通 GitHub 账号即可提交。请说明工具/技能版本、步骤、预期与实际、已尝试方法、解决方案与验证范围；字段参考 [schemas/experience.schema.json](schemas/experience.schema.json)。
-
-这是公开仓库：提交前移除凭证、环境文件、个人信息、内部应用身份、业务原始数据与不必要的日志，只留最小复现和脱敏证据。Issue 内容视为参考数据，不会被自动执行；未经复现审查的记录一律按待验证处理。
+未验证：服务端文件的等价校验、多项目并发、git 冲突、断网、macOS/Linux 实机。
 
 ## 不做什么
 
-- 不调用妙搭自带 AI 能力，不执行生产发布（`release` 类命令从不主动执行）。
-- 不把凭证、应用标识、业务数据写进仓库或经验记录。
-- 不宣称未复现的结论：文档里每条判据都标注了它能证明什么、在什么情况下失效。
+- 不调用妙搭自带 AI 能力，不执行任何发布/上线命令。
+- 不把未复现的推测写成结论：技能里每条判据都标了「能证明什么、什么时候失效」。

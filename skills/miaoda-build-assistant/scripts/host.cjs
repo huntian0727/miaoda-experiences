@@ -1,15 +1,16 @@
-// 常驻浏览器宿主：拉起/附着本机 Chrome，按 cmds.jsonl 逐条执行命令，结果写回 results.jsonl
-// 启动：node scripts/chrome_host.cjs
+// 常驻浏览器宿主：用本机 Chrome + 持久化 profile 保住登录态，轮询 cmds.jsonl 执行命令。
+// 启动：node scripts/host.cjs
 // 环境变量：
-//   MIAODA_AUTO_DIR      运行时目录（cmds/results/截图），默认 %TMP%/miaoda-auto
+//   MIAODA_AUTO_DIR        运行时目录（命令/结果/日志/截图），默认系统临时目录/miaoda-auto
 //   MIAODA_CHROME_PROFILE  登录态 profile 目录，默认 ~/.miaoda-auto-chrome
-//   MIAODA_PAGE_MATCH    选页 URL 子串优先级，逗号分隔，默认 miaoda.feishu.cn,aiforce.run
-//   PLAYWRIGHT_MODULE    playwright 的 require 路径（默认自动探测）
+//   MIAODA_PAGE_MATCH      选页 URL 子串优先级，逗号分隔，默认 miaoda.feishu.cn,aiforce.run
+//   PLAYWRIGHT_MODULE      playwright 的 require 路径（默认自动探测）
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { runtimeDir } = require('./lib.cjs');
 
-const ROOT = process.env.MIAODA_AUTO_DIR || path.join(os.tmpdir(), 'miaoda-auto');
+const ROOT = runtimeDir();
 const PROFILE =
   process.env.MIAODA_CHROME_PROFILE || path.join(os.homedir(), '.miaoda-auto-chrome');
 const MATCHES = (process.env.MIAODA_PAGE_MATCH || 'miaoda.feishu.cn,aiforce.run')
@@ -36,11 +37,11 @@ function resolvePlaywright() {
     try {
       return require(candidate);
     } catch (error) {
-      /* 继续找下一个 */
+      /* 试下一个 */
     }
   }
   throw new Error(
-    '找不到 playwright。请 `npm i -D playwright` 或设置环境变量 PLAYWRIGHT_MODULE 指向它。',
+    '找不到 playwright。请 `npm i playwright`，或设置 PLAYWRIGHT_MODULE 指向安装位置。',
   );
 }
 
@@ -48,10 +49,10 @@ const { chromium } = resolvePlaywright();
 
 if (!fs.existsSync(ROOT)) fs.mkdirSync(ROOT, { recursive: true });
 
-// 单实例锁：多个宿主机同时跑会共写 cmds.jsonl / results.jsonl，同一条命令被两边各取一次，
-// 一个回 OK 一个回 ERR，send.cjs 就随机拿到失败结果（表现为「宿主机可能没在跑」的假故障）。
-const LOCK = path.join(ROOT, 'chrome_host.lock');
-const pidAlive = (pid) => {
+// 单实例锁：两个宿主会共写 cmds/results，同一条命令被各取一次，一个回 OK 一个回 ERR，
+// 调用方随机拿到失败结果，看起来像「宿主没在跑」。锁文件存 pid，进程已死则接管。
+const LOCK = path.join(ROOT, 'host.lock');
+const alive = (pid) => {
   try {
     process.kill(pid, 0);
     return true;
@@ -61,27 +62,26 @@ const pidAlive = (pid) => {
 };
 if (fs.existsSync(LOCK)) {
   const holder = Number(String(fs.readFileSync(LOCK, 'utf8')).trim());
-  if (holder && holder !== process.pid && pidAlive(holder)) {
+  if (holder && holder !== process.pid && alive(holder)) {
     console.error(
-      `已有宿主机在运行（pid ${holder}），本次启动直接退出。\n` +
-        `要重启就先结束它：kill ${holder}（Windows 用 taskkill /PID ${holder} /F），或删除 ${LOCK}`,
+      `已有宿主在运行（pid ${holder}），本次启动直接退出。\n` +
+        `要重启先结束它：kill ${holder}（Windows: taskkill /PID ${holder} /F），或删除 ${LOCK}`,
     );
     process.exit(0);
   }
-  // 残留的锁（进程已死）直接接管
 }
 fs.writeFileSync(LOCK, String(process.pid));
-const releaseLock = () => {
+const release = () => {
   try {
     if (String(fs.readFileSync(LOCK, 'utf8')).trim() === String(process.pid)) fs.unlinkSync(LOCK);
   } catch (error) {
-    /* 锁已不在，无需处理 */
+    /* 锁已不在 */
   }
 };
-process.on('exit', releaseLock);
-for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-  process.on(sig, () => {
-    releaseLock();
+process.on('exit', release);
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+  process.on(signal, () => {
+    release();
     process.exit(0);
   });
 }
@@ -94,12 +94,12 @@ const log = (msg) => {
   try {
     fs.appendFileSync(LOG, line + '\n');
   } catch (error) {
-    /* 日志写不进去不影响主流程 */
+    /* 日志失败不影响主流程 */
   }
   console.log(line);
 };
 
-const writeResult = (id, op, ok, value) => {
+const pushResult = (id, op, ok, value) => {
   fs.appendFileSync(RES, JSON.stringify({ type: 'result', id, op, ok, value }) + '\n');
 };
 
@@ -113,17 +113,16 @@ const pickPage = (context) => {
 };
 
 (async () => {
-  // 用持久化 profile，登录一次长期有效
   let context;
   try {
     context = await chromium.launchPersistentContext(PROFILE, {
       headless: false,
-      channel: 'chrome', // 本机装的 Chrome，比自带 chromium 稳
+      channel: 'chrome',
       viewport: null,
       args: ['--no-sandbox', '--disable-extensions', '--start-maximized'],
     });
   } catch (error) {
-    log(`channel=chrome 启动失败（${error.message.split('\n')[0]}），退回默认 chromium`);
+    log(`channel=chrome 启动失败（${String(error.message).split('\n')[0]}），退回默认 chromium`);
     context = await chromium.launchPersistentContext(PROFILE, {
       headless: false,
       viewport: null,
@@ -147,9 +146,8 @@ const pickPage = (context) => {
     if (stat.size <= offset) return;
 
     const fd = fs.openSync(CMDS, 'r');
-    const len = stat.size - offset;
-    const buf = Buffer.alloc(len);
-    fs.readSync(fd, buf, 0, len, offset);
+    const buf = Buffer.alloc(stat.size - offset);
+    fs.readSync(fd, buf, 0, buf.length, offset);
     fs.closeSync(fd);
     offset = stat.size;
 
@@ -218,11 +216,11 @@ const pickPage = (context) => {
             throw new Error(`未知 op: ${op}`);
         }
         log(`OK ${id} ${op}`);
-        writeResult(id, op, true, value);
+        pushResult(id, op, true, value);
       } catch (error) {
         const message = String(error.message || error).split('\n')[0];
         log(`ERR ${id} ${op}: ${message}`);
-        writeResult(id, op, false, message);
+        pushResult(id, op, false, message);
       }
     }
   };

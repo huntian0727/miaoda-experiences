@@ -1,26 +1,25 @@
-// 把本技能复制到某个 skills 目录，供跨工作区使用
-// 用法：node scripts/install.cjs [目标目录] [--dry-run]
-//   目标目录默认 ~/.workbuddy/skills（本机所有工作区可用）
-//   想装进某个妙搭项目：node scripts/install.cjs <项目>/.agents/skills
-//
-// 注意：这是「同步」而非「增量」，源里删掉的文件不会从目标里消失。
+// 把技能同步到某个 skills 目录，供跨项目使用。
+// 用法：node install.cjs [目标父目录] [--dry-run] [--clean]
+//   默认装到 ~/.workbuddy/skills（WorkBuddy 用户级技能目录）
+//   想装进某个妙搭项目：node install.cjs <项目>/.agents/skills
+//   --clean  删除目标目录里源已不存在的文件（跨版本重命名后需要，否则旧脚本会留在原地）
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const SKILL_DIR = path.resolve(__dirname, '..');
-const SKILL_NAME = path.basename(SKILL_DIR);
+const SOURCE = path.resolve(__dirname, '..');
+const NAME = path.basename(SOURCE);
 
 const argv = process.argv.slice(2);
 const dryRun = argv.includes('--dry-run');
-const target = argv.find((a) => !a.startsWith('--')) || path.join(os.homedir(), '.workbuddy', 'skills');
+const clean = argv.includes('--clean');
+const target = argv.find((arg) => !arg.startsWith('--')) || path.join(os.homedir(), '.workbuddy', 'skills');
+const dest = path.join(target, NAME);
 
-const dest = path.join(target, SKILL_NAME);
-
-console.log(`源：  ${SKILL_DIR}`);
+console.log(`源：  ${SOURCE}`);
 console.log(`目标：${dest}`);
 
-if (path.resolve(dest) === SKILL_DIR) {
+if (path.resolve(dest) === SOURCE) {
   console.error('源和目标是同一个目录，无需安装。');
   process.exit(1);
 }
@@ -31,17 +30,16 @@ if (dryRun) {
 }
 
 /**
- * 递归复制。不用 fs.cpSync：在 Windows + Node 22 上，对中文/深层目录会静默杀掉进程（exit 127，无任何报错）。
- * 手写 walk 虽然笨，但每一步都能 try/catch 到。
+ * 手写递归复制。不用 fs.cpSync：在 Windows + Node 22 上复制这个目录会让进程静默退出
+ * （exit 127，没有异常也没有堆栈），排查成本远高于这几行代码。
  */
 function copyDir(src, dst, stats) {
   fs.mkdirSync(dst, { recursive: true });
   for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
     const from = path.join(src, entry.name);
     const to = path.join(dst, entry.name);
-    if (entry.isDirectory()) {
-      copyDir(from, to, stats);
-    } else if (entry.isFile()) {
+    if (entry.isDirectory()) copyDir(from, to, stats);
+    else if (entry.isFile()) {
       fs.copyFileSync(from, to);
       stats.files += 1;
     }
@@ -50,13 +48,46 @@ function copyDir(src, dst, stats) {
 
 const stats = { files: 0 };
 fs.mkdirSync(target, { recursive: true });
-copyDir(SKILL_DIR, dest, stats);
+copyDir(SOURCE, dest, stats);
 
-// 复制完自检：SKILL.md 必须存在，且文件数与源一致
 if (!fs.existsSync(path.join(dest, 'SKILL.md'))) {
   console.error('复制后没找到 SKILL.md，请检查权限。');
   process.exit(1);
 }
 
-console.log(`已安装（${stats.files} 个文件）。`);
-console.log('提示：源为 miaoda-experiences 仓库的 skills/miaoda-build-assistant；改动后重新跑一次本脚本即可同步。');
+console.log(`已安装（${stats.files} 个文件）。重开一个会话后才会出现在技能列表里。`);
+
+// ---------- 清理目标里源已不存在的文件 ----------
+const listFiles = (dir, base = dir) =>
+  fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(dir, entry.name);
+    return entry.isDirectory() ? listFiles(full, base) : [path.relative(base, full)];
+  });
+
+const incoming = new Set(listFiles(SOURCE));
+const stale = listFiles(dest).filter((file) => !incoming.has(file));
+
+if (stale.length === 0) process.exit(0);
+
+console.log(`\n目标里存在源中没有的文件（${stale.length} 个，通常是旧版本残留）：`);
+for (const file of stale) console.log(`  - ${file}`);
+
+if (!clean) {
+  console.log('\n未删除。确认是旧版本残留后，加 --clean 重新执行即可清掉。');
+  process.exit(0);
+}
+
+for (const file of stale) fs.unlinkSync(path.join(dest, file));
+// 自底向上删空目录，避免留下 references/ 这类空壳
+const pruneEmpty = (dir) => {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      const full = path.join(dir, entry.name);
+      pruneEmpty(full);
+      if (fs.readdirSync(full).length === 0) fs.rmdirSync(full);
+    }
+  }
+};
+pruneEmpty(dest);
+console.log(`\n已清理 ${stale.length} 个旧文件。`);
+

@@ -1,37 +1,18 @@
-# 免冷启动部署：`/api/dev/write-files`
+# 部署契约：`/api/dev/write-files`
 
-## 为什么需要它
+把本地文件写进预览沙箱的工作区。写入即触发 HMR / watch 重启，所以这是「不冷启动也能生效」的唯一入口。
 
-妙搭预览环境跑的是 `vite dev server` + `nest --watch`，两者都**监听文件变更**。也就是说：
-只要能把新文件内容落到沙箱工作区的磁盘上，前端会立刻 HMR、后端会立刻重启，**完全不需要重启沙箱**。
+## 接口
 
-问题只在于「怎么把内容写进去」：
-
-| 路径 | 结论 |
-|------|------|
-| `git push` + 沙箱自动 pull | ❌ 沙箱不会自动 pull |
-| 沙箱内 `git fetch` | ❌ 无凭证，`could not read Username` |
-| `miaoda-cli app sync` / `deploy` | ❌ 走的是打包上传，不是热更新，且会覆盖工作区 |
-| 编辑器里手动「重启」 | ⚠️ 可用但需人工介入 |
-| **`POST /api/dev/write-files`** | ✅ 直写磁盘，秒级生效，零人工 |
-
-## 接口契约
-
-服务端加在 `server/modules/dev-sync/`，路由前缀 `api/dev`（注意：**不要**带 `/app/<app_id>`，平台会自动加）。
+服务端放在 `server/modules/dev-sync/`，路由前缀 `api/dev`。**不要**在路径里带 `/app/<app_id>`，平台会自己加。
 
 ### `POST /api/dev/write-files`
 
-请求：
-
 ```json
-{
-  "files": [
-    { "path": "client/src/pages/foo/Foo.tsx", "content": "export function Foo() { ... }" }
-  ]
-}
+{ "files": [{ "path": "client/src/pages/foo/Foo.tsx", "content": "export function Foo() {}" }] }
 ```
 
-响应（**HTTP 201**，不是 200；判定看 `written` 而非状态码）：
+成功返回 **HTTP 201**（不是 200，判定看 `written` 而不是状态码）：
 
 ```json
 {
@@ -43,10 +24,10 @@
 
 约束：
 
-- `path` 必须是**相对路径**，且落在 `client/src/`、`server/`、`shared/` 之下
+- `path` 是相对路径，必须落在 `client/src/`、`server/`、`shared/` 之下
 - 扩展名白名单：`ts tsx js jsx mjs cjs json css html md`
 - 单文件 ≤ 2 MiB
-- 串行执行，并发请求直接 403（避免两个请求同时写同一个文件）
+- 串行执行，并发请求直接 403
 
 ### `GET /api/dev/sync-status`（只读）
 
@@ -55,19 +36,14 @@
   "dirty": 15, "cwd": "/home/gem/workspace/code", "remotes": [] }
 ```
 
-`dirty` 是 `git status --porcelain` 的行数。**这是判断「文件是否真的落盘」最可靠的信号**，但要**先记基线**再比差值：
-基线不保证是 0（实测为 15）。`subject` 只是最后一次提交的说明，不能用来推断来源。
-
-### `GET|POST /api/dev/sync-code`（备用）
-
-`git fetch <remote> <branch> --prune` + `git merge <remote>/<branch> --no-edit`，失败自动 `merge --abort`。
-当前沙箱没有凭证，这条路走不通，保留给以后平台配好凭证的场景。
+`dirty` 是 `git status --porcelain` 的行数。**先记基线再比差值**：基线不保证是 0（实测 15）。
+`subject` 只是最后一次提交的说明，与「是否平台合并」无关。
 
 ### `GET /api/dev/sync-debug`（排障）
 
-只返回环境变量**名**和 git 配置项，远端地址里的 token 会打码。用于确认「到底有没有凭证」「远端是什么」。
+只返回环境变量**名**与 git 配置项，远端地址里的 token 会打码。用来确认「到底有没有凭证」。
 
-## 服务端参考实现
+## 服务端实现
 
 `server/modules/dev-sync/dev-sync.controller.ts`：
 
@@ -80,7 +56,6 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
-const DEFAULT_REMOTE_URL = process.env.DEV_SYNC_REMOTE ?? 'https://miaoda-git.feishu.cn/.../code_xxx.git';
 const WRITABLE_PREFIXES = ['client/src/', 'server/', 'shared/'];
 const WRITABLE_EXT = /\.(ts|tsx|js|jsx|mjs|cjs|json|css|html|md)$/;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
@@ -144,7 +119,7 @@ export class DevSyncController {
     };
   }
 
-  /** 生产环境 + 非沙箱一律禁用，这是这套后门唯一的护栏 */
+  /** 生产与非沙箱一律禁用，这是这个后门唯一的护栏 */
   private assertPreviewEnv(): void {
     if (process.env.NODE_ENV === 'production') throw new ForbiddenException('生产环境不提供该能力');
     if (!process.env.SANDBOX_ID) throw new ForbiddenException('仅妙搭沙箱环境可用');
@@ -172,7 +147,11 @@ export class DevSyncController {
   }
 
   private async safeGit(args: string[]): Promise<string> {
-    try { return await this.git(args); } catch (e) { return `ERR: ${e instanceof Error ? e.message : String(e)}`; }
+    try {
+      return await this.git(args);
+    } catch (error) {
+      return `ERR: ${error instanceof Error ? error.message : String(error)}`;
+    }
   }
 }
 ```
@@ -187,7 +166,7 @@ import { DevSyncController } from './dev-sync.controller';
 export class DevSyncModule {}
 ```
 
-注册到 `server/app.module.ts` 的 `imports`，**放在兜底路由模块（`ViewModule`）之前**：
+注册到 `server/app.module.ts`，**放在兜底路由模块之前**，否则 `/api/dev/*` 会被页面路由吃掉：
 
 ```ts
 import { DevSyncModule } from './modules/dev-sync/dev-sync.module';
@@ -196,8 +175,8 @@ import { DevSyncModule } from './modules/dev-sync/dev-sync.module';
   imports: [
     PlatformModule.forRoot(),
     // ... 业务模块
-    DevSyncModule,           // ← 预览环境自助部署，生产由控制器内部拦截
-    ViewModule,              // ⚠️ 兜底路由必须最后
+    DevSyncModule,   // 预览环境自助部署，生产由控制器内部拦截
+    ViewModule,      // 兜底路由必须最后
   ],
 })
 export class AppModule {}
@@ -205,36 +184,23 @@ export class AppModule {}
 
 ## 客户端调用要点
 
-1. 从预览页 `location` 推出 base：`${location.origin}/app/${appId}`。
-2. CSRF 头必带：
-   ```js
-   const ck = (document.cookie.match(/suda-csrf-token=([^;]+)/) || [])[1] || '';
-   fetch(`${base}/api/dev/write-files`, {
-     method: 'POST',
-     headers: { 'x-suda-csrf-token': ck, 'Content-Type': 'application/json' },
-     body: JSON.stringify({ files }),
-   });
-   ```
-3. 等生效：纯 `client/src/**` 等 4s；含 `server/**` 或 `shared/**` 等 9s（nest 重启）。
+1. base 从预览页推出：`${location.origin}/app/${appId}`（也可以直接用脚本的 `--base <app_id>`）。
+2. 必须带 CSRF 头：
 
-## 一个真实性检查
-
-写完 `client/src/**` 下的文件后，用浏览器取模块内容：
-
-```
-GET /app/<app_id>/client/src/pages/foo/Foo.tsx?t=<timestamp>
+```js
+const token = (document.cookie.match(/suda-csrf-token=([^;]+)/) || [])[1] || '';
+await fetch(`${base}/api/dev/write-files`, {
+  method: 'POST',
+  headers: { 'x-suda-csrf-token': token, 'Content-Type': 'application/json' },
+  body: JSON.stringify({ files }),
+});
 ```
 
-返回的是 **vite 转换后的模块**（首行形如 `import { createHotContext as __vite__createHotContext } from ...`），
-在里面搜你这次新加的标识符。命中即证明沙箱正在服务新代码——比截图可靠得多。
+3. 等生效：纯 `client/src/**` 等 4s；含 `server/**` 或 `shared/**` 等 9s。
 
-注意两点：
+## 安全与边界
 
-- `?t=` 必带，否则可能命中 vite/浏览器旧缓存。
-- **不要用返回长度判断内容是否变化**：转换产物里 import 的 URL 带时间戳，同内容重写长度也会变（实测 8660 → 8764）。
-
-## 一个安全的端到端自测
-
-想验证整条链路又不改业务行为时，**把某个已有文件按原内容重写一次**：
-`push_files.cjs` 会返回 201 且 `written` 非空，`dirty` 基线不变（没有实际改动），页面不会被破坏。
-不要为此新建测试文件——`write-files` 只能写/改，没有删除能力，留下的文件清不掉。
+- 生产环境必须 403。这是唯一护栏，不要为了「调试方便」去掉。
+- 白名单之外一律拒绝，包括 `client/src/api/gen` 这类生成物（重新生成会覆盖你的改动）。
+- 接口不能删文件。想清理临时文件只能改内容，或另走平台流程。
+- 不要把 token、密钥写进前端；需要外部数据走服务端代理。
