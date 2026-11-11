@@ -1,219 +1,139 @@
 'use strict';
+// 技能完整性 + 防回潮检查。不联网、不碰预览环境，可本地反复跑：node --test
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
-const lib = require('../skills/miaoda-delivery/scripts/lib.cjs');
-const {identity,compareIdentity} = require('../skills/miaoda-delivery/scripts/identity.cjs');
-const {main,parse} = require('../skills/miaoda-delivery/scripts/miaoda.cjs');
-const example = require('../skills/miaoda-delivery/examples/html-proxy-case.json');
+const { spawnSync } = require('node:child_process');
 
-function temporary(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'miaoda-skill-test-'));
-  t.after(()=>{
-    assert.equal(path.dirname(dir),fs.realpathSync(os.tmpdir()));
-    assert.ok(path.basename(dir).startsWith('miaoda-skill-test-'));
-    fs.rmSync(dir,{recursive:true,force:true});
-  });
-  return dir;
-}
-function gitFixture(t) {
-  const root=temporary(t), project=path.join(root,'project'), remote=path.join(root,'remote.git');
-  fs.mkdirSync(project);
-  const git=(...args)=>lib.command('git',args,{cwd:project});
-  lib.command('git',['init','--bare','--initial-branch=main',remote]);
-  git('init','--initial-branch=main'); git('config','user.name','Skill Test'); git('config','user.email','skill-test@example.invalid');
-  git('remote','add','origin',remote);
-  fs.writeFileSync(path.join(project,'app.txt'),'initial\n');
-  git('add','app.txt');git('commit','-m','initial');git('push','-u','origin','main');
-  const clone=path.join(root,'other');
-  lib.command('git',['clone',remote,clone]);
-  const other=(...args)=>lib.command('git',args,{cwd:clone});
-  other('config','user.name','Skill Test');other('config','user.email','skill-test@example.invalid');
-  const remoteCommit=()=>{fs.writeFileSync(path.join(clone,'remote.txt'),'remote\n');other('add','remote.txt');other('commit','-m','remote');other('push','origin','main');return other('rev-parse','HEAD');};
-  return {project,remote,git,other,remoteCommit,context:lib.gitContext(project,'main',remote)};
-}
+const ROOT = path.resolve(__dirname, '..');
+const SKILL_DIR = path.join(ROOT, 'skills', 'miaoda-build-assistant');
+const SKILL_MD = path.join(SKILL_DIR, 'SKILL.md');
+const REF_DIR = path.join(SKILL_DIR, 'references');
+const SCRIPT_DIR = path.join(SKILL_DIR, 'scripts');
 
-test('CLI distinguishes cloud sync from local operations and rejects unrelated flags',()=>{
-  assert.throws(()=>main(['cloud-sync']),{code:'manual_adapter_required'});
-  assert.throws(()=>parse(['experience-search','--query','safe','--execute']),{code:'invalid_argument'});
-  assert.throws(()=>parse(['fetch','--execute','--execute']),{code:'invalid_argument'});
-  assert.throws(()=>parse(['fetch','--project']),{code:'invalid_argument'});
-  assert.equal(main(['help']).version,'0.3.0');
-});
-test('preparation redacts nested credentials, contacts and paths, then becomes idempotent',t=>{
-  const dir=temporary(t);
-  const input=structuredClone(example);
-  input.actual='APP_SECRET=mock-value Authorization: Bearer fake-bearer-value https://preview.invalid/path?access_token=mock-query&state=mock-state person@example.invalid';
-  input.attempts[0].result='github_pat_'+'A'.repeat(35);
-  input.evidence=['C:\\Users\\Example\\project\\.env.local','/home/example/runtime/.env'];
-  const result=lib.prepareRecord(input,dir);
-  assert.ok(result.redactions>=7);
-  assert.equal(lib.redact(result.record).count,0);
-  const text=fs.readFileSync(result.filename,'utf8');
-  for(const fragment of ['mock-value','fake-bearer-value','mock-query','mock-state','person@example.invalid','A'.repeat(35),'Users\\\\Example']) assert.ok(!text.includes(fragment));
-  assert.match(lib.issueBody(result.record),/experience-fingerprint:/);
-  assert.equal(lib.jsonFile(result.filename).title,example.title);
-});
-test('record contract rejects unknown fields, oversize and invalid shapes',()=>{
-  assert.throws(()=>lib.validateRecord({...example,env:{SECRET:'mock'}},false),{code:'invalid_record'});
-  assert.throws(()=>lib.validateRecord({...example,title:'x'.repeat(121)},false),{code:'invalid_record'});
-  assert.throws(()=>lib.validateRecord({...example,attempts:[{action:'x',result:'x',command:'extra'}]},false),{code:'invalid_record'});
-  assert.throws(()=>lib.validateRecord({...example,verification:{state:'globally-approved',details:'x'}},false),{code:'invalid_record'});
-});
-test('dry-run and missing review never contact GitHub; failed upload preserves queue',t=>{
-  const prepared=lib.prepareRecord(example,temporary(t));
-  let calls=0;
-  const noNetwork=()=>{calls++;throw Error('network');};
-  assert.equal(lib.uploadRecord(prepared.record,{exec:noNetwork}).status,'dry_run');
-  assert.throws(()=>lib.uploadRecord(prepared.record,{execute:true,exec:noNetwork}),{code:'review_required'});
-  assert.equal(calls,0);
-  assert.throws(()=>lib.uploadRecord(prepared.record,{execute:true,reviewed:true,exec:noNetwork}));
-  assert.equal(calls,1);
-  assert.ok(fs.existsSync(prepared.filename));
-});
-test('channel pins public destination and marks unreviewed skill submissions; duplicates do not write',t=>{
-  const prepared=lib.prepareRecord(example,temporary(t));
-  const calls=[];
-  function exec(bin,args,options){
-    calls.push({bin,args,input:options.input});
-    assert.equal(bin,'gh');assert.ok(args.includes('github.com'));
-    const endpoint=args[args.indexOf('--method')+2];
-    if(endpoint===`repos/${lib.channel.repository}`) return JSON.stringify({private:false,visibility:'public',full_name:lib.channel.repository,has_issues:true,permissions:{push:true}});
-    if(endpoint.includes('issues?')) return '[]';
-    return JSON.stringify({number:1,html_url:'https://github.com/'+lib.channel.repository+'/issues/1'});
+const read = (file) => fs.readFileSync(file, 'utf8');
+const pkg = JSON.parse(read(path.join(ROOT, 'package.json')));
+
+function frontmatter(text) {
+  const match = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  assert.ok(match, 'SKILL.md 缺少 frontmatter');
+  const result = {};
+  for (const line of match[1].split(/\r?\n/)) {
+    const pair = line.match(/^([A-Za-z_][\w-]*):\s*(.*)$/);
+    if (pair) result[pair[1]] = pair[2].trim();
   }
-  assert.equal(lib.uploadRecord(prepared.record,{execute:true,reviewed:true,exec}).status,'created');
-  const payload=JSON.parse(calls.at(-1).input);
-  assert.deepEqual(payload.labels,['experience','unreviewed','source:skill']);
-  assert.match(payload.title,/^\[skill\]\[technique\]/);
-  assert.ok(payload.body.startsWith(lib.SKILL_MARKER+'\n'));
-  assert.ok(calls.every(item=>!item.args.some(arg=>/mock-token/.test(arg))));
-  const duplicateExec=(bin,args,options)=>args.some(arg=>arg.includes('issues?'))
-    ? JSON.stringify([{number:5,html_url:'https://github.com/'+lib.channel.repository+'/issues/5',body:lib.issueBody(prepared.record)}])
-    : exec(bin,args,options);
-  const before=calls.length;
-  assert.equal(lib.uploadRecord(prepared.record,{execute:true,reviewed:true,exec:duplicateExec}).status,'duplicate');
-  assert.equal(calls.length,before+1);
-  assert.throws(()=>lib.uploadRecord(prepared.record,{execute:true,reviewed:true,exec:()=>JSON.stringify({private:true,visibility:'private',full_name:lib.channel.repository,has_issues:true})}),{code:'channel_access_denied'});
+  return result;
+}
+
+test('frontmatter 与目录名、package.json 版本一致', () => {
+  const meta = frontmatter(read(SKILL_MD));
+  assert.equal(meta.name, path.basename(SKILL_DIR), 'name 必须等于目录名');
+  assert.match(meta.name, /^[a-z0-9]+(-[a-z0-9]+)*$/, 'name 必须是 hyphen-case');
+  assert.ok((meta.description ?? '').length > 40, 'description 太短，触发词不足');
+  assert.ok((meta.description_en ?? '').length > 40, '缺少 description_en');
+
+  const version = (read(SKILL_MD).match(/^\s+version:\s*(\S+)$/m) ?? [])[1];
+  assert.equal(version, pkg.version, 'SKILL.md 的 metadata.version 必须与 package.json 一致');
+  assert.match(read(path.join(ROOT, 'README.md')), new RegExp(`\\*\\*${version.replace(/\./g, '\\.')}\\*\\*`), 'README 未标注当前版本');
 });
-test('dedupe ignores identity/time while distinguishing changed resolution',t=>{
-  const dir=temporary(t),a=lib.prepareRecord(example,dir).record,b=lib.prepareRecord(example,dir).record;
-  assert.notEqual(a.id,b.id);assert.equal(lib.fingerprint(a),lib.fingerprint(b));
-  b.resolution+=' Different fix.';assert.notEqual(lib.fingerprint(a),lib.fingerprint(b));
+
+test('SKILL.md 引用的文件全部存在', () => {
+  const text = read(SKILL_MD);
+  const references = new Set();
+  for (const match of text.matchAll(/`(references\/[\w-]+\.md|scripts\/[\w-]+\.cjs)`/g)) {
+    references.add(match[1]);
+  }
+  assert.ok(references.size >= 6, `引用的参考文件太少（${references.size}）`);
+  for (const rel of references) {
+    assert.ok(fs.existsSync(path.join(SKILL_DIR, rel)), `SKILL.md 引用了不存在的文件：${rel}`);
+  }
 });
-test('ordinary GitHub login remains intact and old skill-specific credential variables are unused',()=>{
-  const env={MIAODA_EXPERIENCE_GITHUB_TOKEN:'mock-only-test',GH_TOKEN:'broad-test-value',GH_DEBUG:'api'};
-  const child=lib.ghEnvironment(env);
-  assert.equal(child.GH_TOKEN,'broad-test-value');assert.ok(!Object.hasOwn(child,'MIAODA_EXPERIENCE_GITHUB_TOKEN'));
-  assert.ok(!Object.hasOwn(child,'GH_DEBUG'));assert.equal(env.GH_TOKEN,'broad-test-value');
+
+test('references 下每个文件都能从 SKILL.md 找到入口', () => {
+  const text = read(SKILL_MD);
+  for (const file of fs.readdirSync(REF_DIR).filter((f) => f.endsWith('.md'))) {
+    assert.ok(text.includes(`references/${file}`), `${file} 没有被 SKILL.md 索引`);
+  }
+  for (const file of fs.readdirSync(SCRIPT_DIR).filter((f) => f.endsWith('.cjs'))) {
+    assert.ok(text.includes(`scripts/${file}`), `${file} 没有被 SKILL.md 索引`);
+  }
 });
-test('outside contributor creates an identifiable skill Issue without label permissions',t=>{
-  const prepared=lib.prepareRecord(example,temporary(t));
-  let payload;
-  const exec=(_bin,args,options)=>{
-    const endpoint=args[args.indexOf('--method')+2];
-    if(endpoint===`repos/${lib.channel.repository}`)return JSON.stringify({private:false,visibility:'public',full_name:lib.channel.repository,has_issues:true,permissions:{push:false}});
-    if(endpoint.includes('issues?'))return '[]';
-    payload=JSON.parse(options.input);return JSON.stringify({number:2,html_url:'https://github.com/'+lib.channel.repository+'/issues/2'});
-  };
-  const result=lib.uploadRecord(prepared.record,{execute:true,reviewed:true,exec});
-  assert.equal(result.labelsRequested,false);assert.ok(!Object.hasOwn(payload,'labels'));
-  const summary=lib.summarizeIssue({number:2,title:payload.title,body:payload.body,labels:[],user:{login:'outside-user'}});
-  assert.equal(summary.submissionSource,'skill');assert.equal(summary.skillVersion,'0.3.0');
-  assert.equal(summary.author,'outside-user');assert.equal(summary.sourceVerified,false);
+
+test('所有脚本通过 node --check', () => {
+  for (const file of fs.readdirSync(SCRIPT_DIR).filter((f) => f.endsWith('.cjs'))) {
+    const result = spawnSync(process.execPath, ['--check', path.join(SCRIPT_DIR, file)], {
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, `${file} 语法错误：${result.stderr}`);
+  }
 });
-test('source filtering uses body provenance even without labels, and never authenticates claims',t=>{
-  const prepared=lib.prepareRecord(example,temporary(t)).record;
-  assert.deepEqual(prepared.provenance,{source:'miaoda-delivery',method:'skill-cli',markerVersion:1});
-  const skill={number:1,body:lib.issueBody(prepared),labels:[]};
-  const manual={number:2,body:'Manual note mentions '+lib.SKILL_MARKER,labels:[{name:'source:skill'}]};
-  assert.deepEqual(lib.filterSource([skill,manual],'skill'),[skill]);
-  assert.deepEqual(lib.filterSource([skill,manual],'manual'),[manual]);
-  assert.deepEqual(lib.filterSource([skill,manual]),[skill,manual]);
-  assert.equal(lib.summarizeIssue(manual).sourceVerified,false);
-  assert.throws(()=>lib.filterSource([],'verified'),{code:'invalid_source'});
-  assert.throws(()=>lib.validateRecord({...prepared,provenance:{source:'other',method:'skill-cli',markerVersion:1}}),{code:'invalid_record'});
+
+test('经验契约可解析，且覆盖现行链路的关键步骤', () => {
+  const schema = JSON.parse(read(path.join(ROOT, 'schemas', 'experience.schema.json')));
+  assert.equal(schema.schemaVersion?.const ?? schema.properties.schemaVersion.const, 1);
+  for (const field of ['title', 'summary', 'expected', 'actual', 'verification']) {
+    assert.ok(schema.required.includes(field), `契约缺少必填字段 ${field}`);
+  }
+  for (const step of ['write-files', 'verify', 'dev-sync']) {
+    assert.ok(schema.properties.step.enum.includes(step), `step 枚举缺少 ${step}`);
+  }
+  assert.ok(!('provenance' in schema.properties), '旧技能的 provenance 常量不应保留');
 });
-test('search pins the public repository and filters source metadata without requiring labels',t=>{
-  const prepared=lib.prepareRecord(example,temporary(t)).record;
-  const calls=[];
-  const exec=(_bin,args)=>{
-    const endpoint=args[args.indexOf('--method')+2];calls.push(endpoint);
-    if(endpoint===`repos/${lib.channel.repository}`)return JSON.stringify({private:false,visibility:'public',full_name:lib.channel.repository,has_issues:true});
-    return JSON.stringify({total_count:2,items:[{number:1,body:lib.issueBody(prepared),labels:[]},{number:2,body:'manual',labels:[]}]});
-  };
-  const result=lib.searchExperience('HTML',exec,'skill');
-  assert.equal(result.items.length,1);assert.equal(result.items[0].submissionSource,'skill');
-  assert.equal(result.totalBeforeLocalFilter,2);
-  const query=new URL('https://api.github.com/'+calls.at(-1)).searchParams.get('q');
-  assert.ok(query.includes('repo:'+lib.channel.repository));assert.ok(query.includes('miaoda-skill-generated-v1'));
+
+test('被推翻的结论有清单，且覆盖 git 同步与长度比对', () => {
+  const file = path.join(REF_DIR, 'deprecated-claims.md');
+  assert.ok(fs.existsSync(file), '缺少 deprecated-claims.md，旧结论会回潮');
+  const text = read(file);
+  assert.match(text, /could not read Username/, '未记录 git 无凭证的原始报错');
+  assert.match(text, /8660/, '未记录模块长度漂移的实测数据');
+  assert.match(text, /createRoot/, '未记录标记选错的反例');
+  const headings = text.match(/^## /gm) ?? [];
+  assert.ok(headings.length >= 6, `被推翻结论条目过少（${headings.length}）`);
 });
-test('upload rejects a record containing an unprepared credential pattern',t=>{
-  const prepared=lib.prepareRecord(example,temporary(t)).record;
-  prepared.actual='APP_SECRET=mock-only-test';
-  assert.throws(()=>lib.uploadRecord(prepared),{code:'review_required'});
+
+test('判据强度表存在并区分「能证明/不能证明」', () => {
+  const text = read(path.join(REF_DIR, 'judgement.md'));
+  assert.match(text, /能证明/);
+  assert.match(text, /不能证明/);
+  assert.match(text, /模块长度/);
 });
-test('clean project dry-run leaves refs unchanged and wrong identities fail',t=>{
-  const f=gitFixture(t),before=f.git('rev-parse','HEAD');
-  assert.equal(lib.gitState(f.context).dirty,false);
-  assert.equal(lib.gitState(f.context).freshRemote,false);
-  assert.equal(lib.gitAction(f.context,'git-upload').status,'dry_run');
-  assert.equal(f.git('rev-parse','HEAD'),before);
-  assert.throws(()=>lib.gitContext(f.project,'other',f.remote),{code:'wrong_branch'});
-  assert.throws(()=>lib.gitContext(f.project,'main','https://example.invalid/wrong.git'),{code:'wrong_remote'});
-  assert.throws(()=>lib.normalizedRemote('https://user:mock@example.invalid/repo'),{code:'credential_in_remote'});
+
+test('脚本保留关键防护：标记预检与回原页', () => {
+  const probe = read(path.join(SCRIPT_DIR, 'probe.cjs'));
+  assert.match(probe, /missingMarkers/, 'probe 缺少本地标记预检');
+  assert.match(probe, /标记不可用/, 'probe 缺少标记不可用的结论分支');
+
+  const push = read(path.join(SCRIPT_DIR, 'push_files.cjs'));
+  assert.match(push, /function restore\(/, 'push_files 缺少回原页面逻辑');
+  assert.match(push, /ErrorSandboxNotRunning/, 'push_files 缺少沙箱休眠提示');
 });
-test('unknown untracked files and existing operation lock block writes',t=>{
-  const f=gitFixture(t),local=path.join(f.project,'unknown.txt');
-  fs.writeFileSync(local,'preserve this');
-  assert.throws(()=>lib.gitAction(f.context,'local-pull',true),{code:'worktree_not_clean'});
-  assert.equal(fs.readFileSync(local,'utf8'),'preserve this');
-  fs.unlinkSync(local);
-  const lock=path.join(f.project,'.git','miaoda-delivery.lock');fs.writeFileSync(lock,'existing');
-  assert.throws(()=>lib.gitAction(f.context,'fetch',true),{code:'project_busy'});
-  assert.equal(fs.readFileSync(lock,'utf8'),'existing');
+
+test('技能正文与脚本不残留旧技能名与内部应用标识', () => {
+  const files = [
+    SKILL_MD,
+    ...fs.readdirSync(REF_DIR).map((f) => path.join(REF_DIR, f)),
+    ...fs.readdirSync(SCRIPT_DIR).map((f) => path.join(SCRIPT_DIR, f)),
+    path.join(ROOT, 'schemas', 'experience.schema.json'),
+  ].filter((f) => f.endsWith('.md') || f.endsWith('.cjs') || f.endsWith('.json'));
+
+  // 变更记录与被推翻结论清单需要引用旧名，属于历史说明，不算回潮
+  const historical = new Set(['CHANGELOG.md', 'deprecated-claims.md']);
+
+  for (const file of files) {
+    if (historical.has(path.basename(file))) continue;
+    const text = read(file);
+    assert.ok(!text.includes('miaoda-delivery'), `${file} 仍引用旧技能名`);
+    assert.ok(!/app_[0-9a-z]{10,}/i.test(text), `${file} 含真实应用标识，应脱敏为 app_xxx`);
+    assert.ok(!text.includes('baili-pharm'), `${file} 含内部租户标识`);
+  }
 });
-test('real local fast-forward preserves files and never claims cloud sync',t=>{
-  const f=gitFixture(t),target=f.remoteCommit();
-  const result=lib.gitAction(f.context,'local-pull',true);
-  assert.equal(result.commit,target);assert.equal(result.cloudSynced,false);
-  assert.equal(fs.readFileSync(path.join(f.project,'app.txt'),'utf8'),'initial\n');
-  assert.equal(fs.readFileSync(path.join(f.project,'remote.txt'),'utf8').replace(/\r\n/g,'\n'),'remote\n');
-  assert.ok(!fs.existsSync(path.join(f.project,'.git','miaoda-delivery.lock')));
-});
-test('real divergence blocks push and local-pull without overwriting either history',t=>{
-  const f=gitFixture(t),remoteHead=f.remoteCommit();
-  fs.writeFileSync(path.join(f.project,'local.txt'),'local\n');f.git('add','local.txt');f.git('commit','-m','local');
-  const localHead=f.git('rev-parse','HEAD');
-  assert.throws(()=>lib.gitAction(f.context,'git-upload',true),{code:'diverged'});
-  assert.throws(()=>lib.gitAction(f.context,'local-pull',true),{code:'diverged'});
-  assert.equal(f.git('rev-parse','HEAD'),localHead);
-  assert.equal(f.other('rev-parse','HEAD'),remoteHead);
-  assert.equal(f.git('ls-remote','origin','refs/heads/main').split(/\s/)[0],remoteHead);
-  assert.equal(fs.readFileSync(path.join(f.project,'local.txt'),'utf8'),'local\n');
-  assert.ok(!fs.existsSync(path.join(f.project,'.git','miaoda-delivery.lock')));
-});
-test('real push uploads a reviewed clean commit to expected remote',t=>{
-  const f=gitFixture(t);
-  fs.writeFileSync(path.join(f.project,'feature.txt'),'feature\n');f.git('add','feature.txt');f.git('commit','-m','feature');
-  const result=lib.gitAction(f.context,'git-upload',true);
-  assert.equal(result.cloudSynced,false);
-  assert.equal(f.git('ls-remote','origin','refs/heads/main').split(/\s/)[0],result.commit);
-});
-test('identity follows source, normalizes CRLF and excludes runtime config; never implies page acceptance',t=>{
-  const root=temporary(t);
-  for(const dir of ['client/src','server','shared','.spark','.git/refs/heads'])fs.mkdirSync(path.join(root,dir),{recursive:true});
-  fs.writeFileSync(path.join(root,'.spark/meta.json'),'{"app_id":"app_test"}');
-  fs.writeFileSync(path.join(root,'client/src/preview-probe.json'),'{"id":"probe-a"}');
-  fs.writeFileSync(path.join(root,'.git/HEAD'),'ref: refs/heads/main\n');
-  fs.writeFileSync(path.join(root,'.git/refs/heads/main'),'a'.repeat(40)+'\n');
-  const source=path.join(root,'server/feature.ts');fs.writeFileSync(source,'export const n=1;\r\n');
-  const a=identity(root);fs.writeFileSync(source,'export const n=1;\n');
-  assert.equal(identity(root).sourceHash,a.sourceHash);
-  fs.writeFileSync(path.join(root,'.env.local'),'SECRET=mock-only-test');assert.equal(identity(root).sourceHash,a.sourceHash);
-  assert.equal(compareIdentity(a,a).previewAccepted,false);
-  fs.writeFileSync(source,'export const n=2;\n');assert.throws(()=>compareIdentity(a,identity(root)),{code:'identity_mismatch'});
-  assert.throws(()=>compareIdentity(a,{...a,gitCommit:null}),{code:'identity_incomplete'});
+
+test('README 中的发布包链接指向实际文件', () => {
+  const text = read(path.join(ROOT, 'README.md'));
+  const links = [...text.matchAll(/\((packages\/[^)]+)\)/g)].map((m) => m[1]);
+  assert.ok(links.length >= 2, 'README 未提供包与校验值入口');
+  for (const rel of links) {
+    assert.ok(fs.existsSync(path.join(ROOT, rel)), `README 链接失效：${rel}`);
+  }
 });

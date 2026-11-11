@@ -3,7 +3,7 @@
 *.pem
 *.key
 *.log
-.experience-queue/
+dist/
 node_modules/
 coverage/
 .DS_Store

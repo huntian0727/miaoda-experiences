@@ -1,7 +1,11 @@
 {
   "name": "miaoda-experiences",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
-  "engines": {"node": ">=22"},
-  "scripts": {"test": "node --test", "skill": "node skills/miaoda-delivery/scripts/miaoda.cjs", "install:skill": "node skills/miaoda-delivery/scripts/install.cjs --execute"}
+  "description": "妙搭（aiforce.run）搭建技能与脱敏工程经验",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node --test",
+    "skill": "node skills/miaoda-build-assistant/scripts/push_files.cjs"
+  }
 }

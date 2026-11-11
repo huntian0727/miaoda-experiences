@@ -1,25 +1,105 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Prepared engineering experience record",
+  "$id": "https://github.com/huntian0727/miaoda-experiences/schemas/experience.schema.json",
+  "title": "妙搭工程经验记录",
+  "description": "Issues 投稿的结构化参考。字段是建议格式，不是准入条件；记录未经复现审查前一律按待验证参考处理。",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion","id","createdAt","skillVersion","provenance","kind","title","step","toolVersions","summary","expected","actual","attempts","resolution","evidence","verification"],
+  "required": [
+    "schemaVersion",
+    "createdAt",
+    "kind",
+    "title",
+    "step",
+    "toolVersions",
+    "summary",
+    "expected",
+    "actual",
+    "attempts",
+    "resolution",
+    "verification"
+  ],
   "properties": {
-    "schemaVersion": {"const":1},
-    "id": {"type":"string","format":"uuid"},
-    "createdAt": {"type":"string","format":"date-time"},
-    "skillVersion": {"type":"string","minLength":1,"maxLength":50},
-    "provenance": {"type":"object","additionalProperties":false,"required":["source","method","markerVersion"],"properties":{"source":{"const":"miaoda-delivery"},"method":{"const":"skill-cli"},"markerVersion":{"const":1}}},
-    "kind": {"enum":["incident","technique"]},
-    "title": {"type":"string","minLength":1,"maxLength":120},
-    "step": {"enum":["preflight","git-upload","cloud-sync","identity","ui","backend","dependencies","other"]},
-    "toolVersions": {"type":"object","additionalProperties":false,"properties":{"node":{"type":"string","maxLength":100},"git":{"type":"string","maxLength":100},"larkCli":{"type":"string","maxLength":100},"miaodaCli":{"type":"string","maxLength":100},"template":{"type":"string","maxLength":100}}},
-    "summary": {"type":"string","minLength":1,"maxLength":3000},
-    "expected": {"type":"string","minLength":1,"maxLength":3000},
-    "actual": {"type":"string","minLength":1,"maxLength":3000},
-    "attempts": {"type":"array","maxItems":15,"items":{"type":"object","additionalProperties":false,"required":["action","result"],"properties":{"action":{"type":"string","minLength":1,"maxLength":1500},"result":{"type":"string","minLength":1,"maxLength":1500}}}},
-    "resolution": {"type":"string","maxLength":5000},
-    "evidence": {"type":"array","maxItems":10,"items":{"type":"string","minLength":1,"maxLength":2000}},
-    "verification": {"type":"object","additionalProperties":false,"required":["state","details"],"properties":{"state":{"enum":["not-tested","local","cloud-preview"]},"details":{"type":"string","minLength":1,"maxLength":3000}}}
+    "schemaVersion": { "const": 1 },
+    "createdAt": { "type": "string", "format": "date-time" },
+    "skillVersion": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 50,
+      "description": "提交时使用的技能版本；未使用技能可省略。"
+    },
+    "kind": {
+      "enum": ["incident", "technique"],
+      "description": "incident = 异常与排障；technique = 可复用的成功方法。"
+    },
+    "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+    "step": {
+      "enum": [
+        "preflight",
+        "dev-sync",
+        "write-files",
+        "verify",
+        "cloud-preview",
+        "frontend",
+        "backend",
+        "bitable",
+        "browser",
+        "dependencies",
+        "other"
+      ]
+    },
+    "toolVersions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "node": { "type": "string", "maxLength": 100 },
+        "git": { "type": "string", "maxLength": 100 },
+        "playwright": { "type": "string", "maxLength": 100 },
+        "miaodaCli": { "type": "string", "maxLength": 100 },
+        "larkCli": { "type": "string", "maxLength": 100 },
+        "template": { "type": "string", "maxLength": 100 }
+      }
+    },
+    "summary": { "type": "string", "minLength": 1, "maxLength": 3000 },
+    "expected": { "type": "string", "minLength": 1, "maxLength": 3000 },
+    "actual": { "type": "string", "minLength": 1, "maxLength": 3000 },
+    "attempts": {
+      "type": "array",
+      "maxItems": 15,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["action", "result"],
+        "properties": {
+          "action": { "type": "string", "minLength": 1, "maxLength": 1500 },
+          "result": { "type": "string", "minLength": 1, "maxLength": 1500 }
+        }
+      }
+    },
+    "resolution": { "type": "string", "maxLength": 5000 },
+    "evidence": {
+      "type": "array",
+      "maxItems": 10,
+      "description": "脱敏后的命令与关键输出；不要贴完整日志、截图或业务数据。",
+      "items": { "type": "string", "minLength": 1, "maxLength": 2000 }
+    },
+    "verification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "details"],
+      "properties": {
+        "state": {
+          "enum": ["not-tested", "local", "cloud-preview"],
+          "description": "结论的验证范围，不是可信度评分。"
+        },
+        "details": { "type": "string", "minLength": 1, "maxLength": 3000 }
+      }
+    },
+    "knownLimits": {
+      "type": "array",
+      "maxItems": 10,
+      "description": "这条经验不适用或未验证的情形。",
+      "items": { "type": "string", "minLength": 1, "maxLength": 1000 }
+    }
   }
 }
