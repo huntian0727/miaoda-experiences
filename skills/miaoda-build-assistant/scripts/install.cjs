@@ -59,4 +59,4 @@ if (!fs.existsSync(path.join(dest, 'SKILL.md'))) {
 }
 
 console.log(`已安装（${stats.files} 个文件）。`);
-console.log('提示：源是本仓库的 .agents/skills 版本；改动后重新跑一次本脚本即可同步。');
+console.log('提示：源为 miaoda-experiences 仓库的 skills/miaoda-build-assistant；改动后重新跑一次本脚本即可同步。');
