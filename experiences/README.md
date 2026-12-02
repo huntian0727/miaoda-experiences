@@ -48,3 +48,4 @@ YYYY-MM-DD-简短英文名.md
 | [false-signals-in-verification](2026-11-11-false-signals-in-verification.md) | 四个会骗人的「验证通过」信号 | 已验证 |
 | [browser-host-single-instance](2026-11-11-browser-host-single-instance.md) | 两个浏览器宿主互相踩踏 | 已验证 |
 | [bitable-person-open-id](2026-11-06-bitable-person-open-id.md) | 多维表人员字段可直接对齐 open_id | 已验证 |
+| [env-injected-proxy-bypass](2026-12-02-env-injected-proxy-bypass.md) | 线上出站被环境注入的空代理劫持，`proxy:false` 不生效 | 已验证 |

@@ -69,6 +69,7 @@ tests/                            node --test（单测 + 仓库完整性）
 | 沙箱没有 git 凭证 | 五步证据链，含原始报错 |
 | 四个骗人的验证信号 | 长度漂移、`dirty` 基线、JSON 页、截图 |
 | 两个宿主互相踩踏 | 随机失败的根因与锁 |
+| 环境注入的空代理 | 线上全站出站失败，`proxy:false` 为何不生效 |
 | 多维表人员字段 | `id` 即 `open_id`，可直连 |
 
 投稿走 [Issue](https://github.com/huntian0727/miaoda-experiences/issues/new/choose)，或复制 [`experiences/_template.md`](experiences/_template.md) 提 PR。

@@ -2,6 +2,12 @@
 
 仓库从这一版开始只维护一条线：`skills/miaoda-build-assistant/` + `experiences/`。更早的 0.x（`miaoda-delivery` 系列）已移除，历史见 Git。
 
+## 未发布
+
+**经验库**
+
+- 新增 `2026-12-02-env-injected-proxy-bypass`：平台注入的 `HTTP(S)_PROXY` 在线上没有对应进程，导致全站出站 `ECONNREFUSED 127.0.0.1:12388`；含 `proxy:false` 为何不生效、最小复现命令与线上验证判据。
+
 ## 1.0.0 — 2026-11-11
 
 重做，不是叠加。上一版把「云端同步」当成 git 操作，实测在沙箱内不可执行；这一版把整条链路换成可验证的形式，并把每个结论的证据搬进 `experiences/`。
