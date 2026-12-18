@@ -1,15 +1,14 @@
 ---
 name: miaoda-build-assistant
-description: 妙搭（Miaoda / aiforce.run）上搭建与调试应用。核心能力是把本地改动真正落到预览沙箱并证明生效：代码 push 了但页面没变化、不想冷启动重启沙箱、要确认线上跑的是不是最新代码、要从飞书多维表取数、要操作已登录的妙搭页面、要判断哪些事不能做。触发词：妙搭, 妙搭搭建助手, miaoda, miaoda-build-assistant, aiforce.run, 预览环境, 沙箱, sandbox, 冷启动, 部署不生效, 代码没更新, 改了没反应, HMR, write-files, dev-sync, sync-status, 多维表, bitable, open_id, 浏览器自动化, baas。
-description_en: Build and debug apps on Miaoda (aiforce.run). Lands local changes in the preview sandbox and proves they took effect without restarting it, because git push does not trigger a pull and the sandbox has no git credentials. Also covers sandbox diagnosis, Feishu Bitable access, browser automation of a logged-in session, and the platform's hard rules.
+description: 妙搭（Miaoda / aiforce.run）上搭建与调试应用。核心能力是把本地改动真正落到预览沙箱并证明生效：代码 push 了但页面没变化、不想冷启动重启沙箱、要确认线上跑的是不是最新代码、要从飞书多维表取数、要操作已登录的妙搭页面、要判断哪些事不能做。也用于排查预览错源、通知误发、托管 PostgreSQL 对账失败和看板缓存串数据。触发词：妙搭, 妙搭搭建助手, miaoda, miaoda-build-assistant, aiforce.run, 预览环境, 沙箱, sandbox, 冷启动, 部署不生效, 代码没更新, 改了没反应, HMR, write-files, dev-sync, sync-status, 多维表, bitable, open_id, 浏览器自动化, baas。
 metadata:
-  version: 1.0.0
+  description_en: Build and debug apps on Miaoda (aiforce.run). Lands local changes in the preview sandbox and proves they took effect without restarting it, because git push does not trigger a pull and the sandbox has no git credentials. Also covers sandbox diagnosis, Feishu Bitable access, browser automation of a logged-in session, and the platform's hard rules.
+  version: 1.1.0
 ---
 
 # 妙搭搭建助手
 
-预览沙箱不会因为 `git push` 去拉代码，沙箱里也没有 git 凭证。所以改完代码页面不动，不是缓存问题，是**改动根本没进沙箱**。
-把文件写进沙箱工作区，vite HMR / `nest --watch` 自己就会生效——这条链路不需要重启沙箱，也不需要人在编辑器里点任何按钮。
+先分清目标是预览工作区还是已发布应用。Git 提交、沙箱写入、浏览器实际加载、生产发布是四个独立结果。只报告有证据的部分。
 
 ## 什么时候用
 
@@ -20,9 +19,10 @@ metadata:
 | 不确定线上跑的是不是最新代码 | Step 3 |
 | 要从飞书多维表取数、按人/部门对齐 | `reference/platform.md` |
 | 需要操作已登录的妙搭或预览页面 | `scripts/host.cjs` + `reference/verify.md` |
+| 版本不同步、对账异常、缓存失效、通知实发 | [构建与验收清单](reference/engineering.md) |
 | 判断什么不能碰 | 红线 |
 
-## 沙箱的 5 条硬事实
+## 已观察到的沙箱行为（平台变更后复核）
 
 1. **`git push` 不会让沙箱拉代码。** HEAD 是平台侧合并出来的，`sync-status.subject` 只是最后一次提交的说明，不能用来推断来源。
 2. **沙箱里没有 git 凭证。** `git remote` 为空，补上远端后 `fetch` 报 `could not read Username ... terminal prompts disabled`。别再花时间在这条路上。
@@ -35,42 +35,39 @@ metadata:
 这套能力要在沙箱里先存在一个接口，所以第一次绕不过冷启动：
 
 1. 把 `reference/deploy.md` 里的 `DevSyncController` 放到 `server/modules/dev-sync/`，注册进 `server/app.module.ts`（放在兜底路由模块之前）。
-2. `git add -A && git commit -m "feat: add dev-sync" && git push origin sprint/default`。
-3. 在妙搭编辑器里手动重启一次沙箱。
-4. `GET /app/<app_id>/api/dev/sync-status` 返回 200 即就绪。
-
-之后不再需要冷启动。唯一例外：改 `dev-sync` 接口本身（改实现、改白名单）还得再来一次。
+2. 按项目授权流程提交相关文件并同步到预览工作区。仅推 Git 或重启都不能证明沙箱拿到了新文件。
+3. 确认工作区已有代码后按需冷启动。读取 `GET /app/<app_id>/api/dev/sync-status`，核对 JSON 的 branch、head；登录页也可能返回 200。生产必须拒绝开发接口。
 
 ## Step 2 · 落地改动
 
 ```bash
 SKILL=".agents/skills/miaoda-build-assistant"   # 或用户级安装路径
 
+# PREVIEW_URL 设为编辑器实际打开的完整预览 URL。另开终端执行推送。
 # 1) 常驻浏览器宿主（用已登录的 Chrome；agent 请用后台任务启动）
 node "$SKILL/scripts/host.cjs"
 
 # 2) 推送（自动切页、等生效、回原页面）
-node "$SKILL/scripts/push.cjs" --base <app_id> --root . client/src/pages/foo/Foo.tsx
+node "$SKILL/scripts/push.cjs" --base "$PREVIEW_URL" --root . client/src/pages/foo/Foo.tsx
 ```
 
-- `--base` 给 `app_id` 最省事。Git Bash 会把 `/app/xxx` 这类参数转成 Windows 路径，脚本会拦下并提示。
-- 成功返回 **HTTP 201**，`written[]` 非空、`skipped[]` 为空。
-- 脚本投递前会切到同源 JSON 页（避开整页 reload 打断 `page.evaluate`），结束自动回到原页面；`--no-restore` 关掉。
-- 推送前先 `git commit`。`write-files` 只让改动在预览里生效，**不持久化**，沙箱重启会重新 clone。
+- 推荐完整 HTTPS 预览 URL，可包含业务路由。只传 app_id 时，宿主必须已在该应用。多标签页先核对 `send.cjs check url`，必要时用 MIAODA_PAGE_MATCH 指定目标域名。
+- 先用 `--dry-run` 检查本地文件清单。正式投递切到同源状态页，结束回到业务页（跨源时回目标入口）。路径不符、跳过或缺少文件均视为失败。部分文件可能已经写入，按回执核对后再补推。
+- 写入工作区不更新 Git。重启后重新探测标记，不假定一定保留或一定重新克隆。
 
 ## Step 3 · 验证
 
 ```bash
-node "$SKILL/scripts/probe.cjs" --base <app_id> --root . \
+node "$SKILL/scripts/probe.cjs" --base "$PREVIEW_URL" --root . \
   --file client/src/pages/foo/Foo.tsx --marker <本次新增的标识符>
 ```
 
-结论只有三种，别混用：
+每个文件至少给一个非空标记。错源、重定向、HTML、请求失败都不能判断版本。仅查状态不验证模块。
 
 | 输出 | 含义 |
 |---|---|
-| ✅ 标记全部命中 | 沙箱正在服务新代码 |
-| ❌ 标记本地有、线上缺失 | 线上还是旧代码（接口 201 但页面没变时，先 `goto` 强刷） |
+| ✅ 标记全部命中 | 仅证明被探测的预览模块含该标记 |
+| ❌ 标记本地有、线上缺失 | 先排除编译移除标记，再检查预览是否落后 |
 | ⚠️ 标记不可用 | 标记在被探文件里根本不存在——选错了，不是版本问题 |
 
 DOM 与样式验证：`node "$SKILL/scripts/send.cjs" <id> eval <js文件>`，读 `getComputedStyle` / `getBoundingClientRect`。
@@ -86,7 +83,7 @@ DOM 与样式验证：`node "$SKILL/scripts/send.cjs" <id> eval <js文件>`，�
 | `miaoda-cli app sync` / `deploy` | 打包上传，不是热更新，会覆盖工作区 |
 | 看模块长度判断是否更新 | 同内容重写长度可能变也可能不变，两个方向都不可靠 |
 | 看 `dirty` 是否为 0 判断落盘 | 基线可能不是 0，要用差值 |
-| 推完直接在业务页读 DOM | 脚本会停在 JSON 页，读到空 DOM 且不报错 |
+| 推完直接在业务页读 DOM | 恢复页面失败时可能停在 JSON 页，读到空 DOM 且不报错 |
 | 跑两个宿主 | 抢同一份 jsonl，命令被重复消费 |
 
 ## 红线

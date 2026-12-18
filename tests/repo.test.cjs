@@ -37,7 +37,7 @@ test('技能 frontmatter 与目录名、package.json 版本一致', () => {
   assert.equal(meta.name, path.basename(SKILL_DIR));
   assert.match(meta.name, /^[a-z0-9]+(-[a-z0-9]+)*$/);
   assert.ok((meta.description ?? '').length > 80, 'description 太短，触发词不足');
-  assert.ok((meta.description_en ?? '').length > 80, '缺少 description_en');
+  assert.match(read(path.join(SKILL_DIR, 'SKILL.md')), /^  description_en: .{81,}$/m);
 
   const version = (read(path.join(SKILL_DIR, 'SKILL.md')).match(/^\s+version:\s*(\S+)$/m) ?? [])[1];
   assert.equal(version, PKG.version, 'SKILL.md 的 metadata.version 必须与 package.json 一致');

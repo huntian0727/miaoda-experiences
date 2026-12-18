@@ -12,10 +12,10 @@ test('app_id 直接补成 /app/ 路径', () => {
   assert.equal(normalizeBase('  app_abc123  '), '/app/app_abc123');
 });
 
-test('完整 URL 只取 pathname', () => {
+test('完整 URL 去掉业务路由和查询参数', () => {
   assert.equal(
     normalizeBase('https://tenant-app_abc123-x.aiforce.run/app/app_abc123/pages?x=1'),
-    '/app/app_abc123/pages',
+    '/app/app_abc123',
   );
 });
 

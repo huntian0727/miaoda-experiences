@@ -28,6 +28,7 @@
 | 现象 | 原因 | 处置 |
 |---|---|---|
 | 403 `csrf token not found in header` | 只带 cookie，没带 `x-suda-csrf-token` | 从 cookie 读 token 塞进请求头 |
+| 200 但为 HTML | 站点壳或登录页 | 核对域名、路径与重定向，使用完整预览 URL |
 | 404 | `DevSyncModule` 没注册，或沙箱里还是旧构建 | 检查 `app.module.ts`；必要时冷启动一次 |
 | `ErrorSandboxNotRunning` / `biz_status:toStart` | 沙箱休眠 | 脚本唤不醒，人工在妙搭编辑器点「重启/预览」 |
 | 201 但 `written` 为空 | 路径不在白名单 / 扩展名不合规 / 缺 `content` | 看 `skipped[].reason` |
@@ -55,15 +56,17 @@ GET /app/<app_id>/client/src/<file>?t=<Date.now()>
 - 第一次安装 `dev-sync`（鸡生蛋）
 - 修改 `dev-sync` 自身（实现、白名单、守卫）
 
-做法：push 之后在编辑器里重启，等 20–30s（后端拉外部数据），**再执行一次 `push.cjs`**——重启会重新 clone 工作区，之前只写进沙箱、没 commit 的内容全部消失。
+重启前确认入口代码已进入工作区，重启后检查状态 JSON 与模块标记。若仍是旧版，核对源和写入回执。不要依赖重启自动拉取，也不要无条件覆盖工作区。
 
 ## 浏览器宿主
 
-登录态在持久化 profile 里，登录一次长期有效。
+从 1.0.0 升级时先停止旧宿主，再启动新版。默认目录从系统临时目录改到用户主目录，避免 IDE 与终端使用不同的 TMP/TEMP。自定义目录请在两个进程使用同一绝对路径。宿主日志中的 runtime 应与超时提示一致。命令队列包含代码，目录仅供当前用户使用，勿提交或分享。
+
+每次投递自动附加唯一编号，调用方可复用显示编号。超时不代表未执行，写操作重试前先查结果。登录失效时重新登录。
 
 | 环境变量 | 默认 | 作用 |
 |---|---|---|
-| `MIAODA_AUTO_DIR` | 系统临时目录/miaoda-auto | 命令、结果、日志、截图 |
+| `MIAODA_AUTO_DIR` | `~/.miaoda-auto` | 命令、结果、日志、截图 |
 | `MIAODA_CHROME_PROFILE` | `~/.miaoda-auto-chrome` | 登录态目录 |
 | `MIAODA_PAGE_MATCH` | `miaoda.feishu.cn,aiforce.run` | 选页优先级 |
 | `PLAYWRIGHT_MODULE` | 自动探测 | playwright 安装位置 |

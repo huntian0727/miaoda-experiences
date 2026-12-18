@@ -1,5 +1,5 @@
 // 把本地改动写进妙搭预览沙箱：POST /api/dev/write-files → 等 HMR / nest 重启 → 回到原页面。
-// 不重启沙箱、不需要 git 凭证。写的是工作区磁盘，能否持久化取决于你有没有 push。
+// 不重启沙箱、不需要 git 凭证。写的是工作区磁盘，正式发布仍以远端 git push 为准。
 //
 // 用法：node push.cjs --base <app_id|url> [--root <本地项目根>] <相对路径>...
 // 选项：
@@ -11,7 +11,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { normalizeBase, runtimeDir } = require('./lib.cjs');
+const { normalizeBase, extractOrigin, targetOrigin, runtimeDir } = require('./lib.cjs');
 
 const SCRIPT_DIR = __dirname;
 const RUNTIME = runtimeDir();
@@ -43,7 +43,7 @@ function usage(error) {
   console.error(
     [
       '用法：node push.cjs --base <app_id|url> [--root <dir>] [选项] <相对路径>...',
-      '  --base <v>      预览站点：app_id、/app/app_id 或完整 URL（也可用 MIAODA_BASE）',
+      '  --base <v>      预览站点：app_id、/app/app_id 或完整预览 URL（也可用 MIAODA_BASE）',
       '  --root <dir>    本地项目根，默认当前目录',
       '  --wait <ms>     写完后等待时间',
       '  --no-verify     跳过模块长度采样',
@@ -63,6 +63,9 @@ try {
   usage(error.message);
 }
 
+// --base 传完整 URL 时，可以据此校正宿主所在源；只传 app_id 时只能靠当前源。
+const baseOrigin = extractOrigin(base);
+
 function apiUrl(suffix) {
   return `${BASE}${suffix}`;
 }
@@ -72,15 +75,20 @@ const payload = [];
 let touchesServer = false;
 
 for (const relative of files) {
+  if (!/^(client\/src|server|shared)\/.+\.(ts|tsx|js|jsx|mjs|cjs|json|css|html|md)$/.test(relative) ||
+      relative.includes('\\') || relative.split('/').some(part => !part || part === '..' || part === '.') ||
+      relative.startsWith('client/src/api/gen/') || payload.some(f => f.path === relative)) usage('不允许或重复的路径：' + relative);
   const absolute = path.resolve(projectRoot, relative);
   if (!fs.existsSync(absolute)) usage(`文件不存在：${relative}`);
+  const real = path.relative(fs.realpathSync(projectRoot), fs.realpathSync(absolute));
+  if (real.split(path.sep).join('/') !== relative || fs.statSync(absolute).size > 2 * 1024 * 1024) usage('路径重定向或文件过大：' + relative);
   const content = fs.readFileSync(absolute, 'utf8');
   payload.push({ path: relative, content });
   if (relative.startsWith('server/') || relative.startsWith('shared/')) touchesServer = true;
 }
 
 if (!waitMs) waitMs = touchesServer ? 9000 : 4000;
-const watched = payload.map((f) => f.path).filter((p) => p.startsWith('client/src/'));
+const watched = !verify ? [] : payload.map((f) => f.path).filter((p) => p.startsWith('client/src/'));
 
 console.log(`项目根：${projectRoot}`);
 console.log(`目标：${BASE}`);
@@ -95,9 +103,66 @@ if (dryRun) {
 }
 
 // ---------- 一次 eval 完成：写前采样 → 写入 → 等待 → 写后采样 ----------
+const send = (id, op, extra) => {
+  const args = [path.join(SCRIPT_DIR, 'send.cjs'), id, op];
+  if (extra) args.push(extra);
+  return execFileSync(process.execPath, args, { encoding: 'utf8', timeout: 120000 });
+};
+
+// ---------- 投递前校验源并切到同源 JSON 页 ----------
+// 在业务页里 eval 时，写文件触发的 vite HMR / nest 重启会整页 reload，
+// 正在 await 的 page.evaluate 会被销毁（Execution context was destroyed）。
+// 同源 JSON 页没有 vite client，不会被重载，cookie 照常可读。
+const STABLE_PATH = '/api/dev/sync-status';
+let originalUrl = '';
+let restored = false;
+
+function restore() {
+  if (restored || !restorePage || !originalUrl) return;
+  restored = true;
+  try {
+    send(`back_${Date.now()}`, 'goto', originalUrl);
+    console.log(`已回到应用页面`);
+  } catch (error) {
+    console.warn(`回到原页面失败：${String(error.message || error).split('\n')[0]}`);
+    console.warn(`浏览器可能仍停在 JSON 页，做 DOM 验证前先核对 URL`);
+  }
+}
+
+let origin;
+try {
+  const current = new URL(JSON.parse(send('url', 'url')));
+  origin = targetOrigin(current.href, BASE, baseOrigin);
+  const target = origin + BASE + STABLE_PATH;
+  originalUrl = current.origin === origin && current.pathname.startsWith(BASE + '/') &&
+    current.pathname !== BASE + STABLE_PATH ? current.href : origin + BASE + '/';
+  if (current.href !== target) send('stable', 'goto', target);
+  const actual = new URL(JSON.parse(send('check', 'url')));
+  if (actual.origin !== origin || actual.pathname !== BASE + STABLE_PATH) throw new Error('导航被重定向或宿主选错标签页');
+} catch (error) {
+  console.error('预览目标检查失败，未投递：' + error.message.split('\n')[0]);
+  process.exit(1);
+}
+
 const script = `(async () => {
+  if (location.origin !== ${JSON.stringify(origin)} || location.pathname !== ${JSON.stringify(BASE + STABLE_PATH)}) {
+    return JSON.stringify({ error: '预览目标已改变，已取消写入' });
+  }
   const CK = (document.cookie.match(/suda-csrf-token=([^;]+)/) || [])[1] || '';
   const API = ${JSON.stringify(apiUrl('/api/dev/write-files'))};
+  if (!CK) return JSON.stringify({ error: '缺少 CSRF，请确认登录态' });
+  try {
+    const status = await fetch(location.pathname, {
+      redirect: 'error', cache: 'no-store', headers: { 'x-suda-csrf-token': CK },
+    });
+    const text = await status.text();
+    if (text.includes('ErrorSandboxNotRunning') || text.includes('biz_status:toStart')) {
+      return JSON.stringify({ error: '沙箱休眠，请在编辑器唤醒后重试' });
+    }
+    if (!status.ok || typeof JSON.parse(text)?.branch !== 'string') throw new Error();
+  } catch {
+    return JSON.stringify({ error: 'sync-status 未返回有效状态，已取消写入。请检查登录态与 dev-sync 注册。' });
+  }
   const FILES = ${JSON.stringify(payload)};
   const WATCH = ${JSON.stringify(watched)};
   const probe = async (p) => {
@@ -114,12 +179,12 @@ const script = `(async () => {
   let status = 0, body = '';
   try {
     const r = await fetch(API, {
-      method: 'POST',
+      method: 'POST', redirect: 'error',
       headers: { 'x-suda-csrf-token': CK, 'Content-Type': 'application/json' },
       body: JSON.stringify({ files: FILES }),
     });
     status = r.status;
-    body = (await r.text()).slice(0, 1500);
+    body = await r.text();
   } catch (e) {
     return JSON.stringify({ error: '请求失败：' + String(e) });
   }
@@ -138,47 +203,9 @@ const script = `(async () => {
   });
 })()`;
 
-if (!fs.existsSync(RUNTIME)) fs.mkdirSync(RUNTIME, { recursive: true });
-const scriptPath = path.join(RUNTIME, `push_${Date.now()}.js`);
+if (!fs.existsSync(RUNTIME)) fs.mkdirSync(RUNTIME, { recursive: true, mode: 0o700 });
+const scriptPath = path.join(RUNTIME, `push_${process.pid}_${Date.now()}.js`);
 fs.writeFileSync(scriptPath, script, 'utf8');
-
-const send = (id, op, extra) => {
-  const args = [path.join(SCRIPT_DIR, 'send.cjs'), id, op];
-  if (extra) args.push(extra);
-  return execFileSync(process.execPath, args, { encoding: 'utf8', timeout: 120000 });
-};
-
-// ---------- 投递前切到同源 JSON 页 ----------
-// 在业务页里 eval 时，写文件触发的 vite HMR / nest 重启会整页 reload，
-// 正在 await 的 page.evaluate 会被销毁（Execution context was destroyed）。
-// 同源 JSON 页没有 vite client，不会被重载，cookie 照常可读。
-const STABLE_PATH = '/api/dev/sync-status';
-let originalUrl = '';
-let restored = false;
-
-function restore() {
-  if (restored || !restorePage || !originalUrl) return;
-  restored = true;
-  try {
-    send(`back_${Date.now()}`, 'goto', originalUrl);
-    console.log(`已回到原页面：${originalUrl}`);
-  } catch (error) {
-    console.warn(`回到原页面失败：${String(error.message || error).split('\n')[0]}`);
-    console.warn(`浏览器可能仍停在 JSON 页，做 DOM 验证前先 goto ${originalUrl}`);
-  }
-}
-
-try {
-  const current = JSON.parse(send(`url_${Date.now()}`, 'url'));
-  if (typeof current === 'string' && /^https?:/i.test(current) && !current.includes(STABLE_PATH)) {
-    originalUrl = current;
-    const target = new URL(`${BASE}${STABLE_PATH}`, current).toString();
-    send(`goto_${Date.now()}`, 'goto', target);
-    console.log(`已切到同源 JSON 页再投递：${target}`);
-  }
-} catch (error) {
-  console.warn(`预切换页面失败（继续投递）：${String(error.message || error).split('\n')[0]}`);
-}
 
 // ---------- 投递 ----------
 let raw;
@@ -189,7 +216,7 @@ try {
     { encoding: 'utf8', timeout: 240000 },
   );
 } catch (error) {
-  console.error('投递失败：宿主可能没在跑（node scripts/host.cjs）');
+  console.error(`投递失败：宿主可能没在跑或目录不一致（${RUNTIME}，node scripts/host.cjs）`);
   console.error(String(error.stdout || error.message).slice(0, 500));
   restore();
   process.exit(1);
@@ -220,17 +247,30 @@ try {
   /* 非 JSON，下面原样打印 */
 }
 
-if (result.body && result.body.includes('ErrorSandboxNotRunning')) {
+if (
+  result.body &&
+  (result.body.includes('ErrorSandboxNotRunning') || result.body.includes('biz_status:toStart'))
+) {
   console.error(
-    '\n沙箱休眠中（biz_status:toStart），写文件接口不可用。\n' +
-      'miaoda-cli 与脚本都没有唤醒能力：请在妙搭编辑器里打开该应用点一次「重启/预览」，\n' +
-      '等 sync-status 返回 200 后再执行本命令。',
+    '\n沙箱休眠中（ErrorSandboxNotRunning / biz_status:toStart），写文件接口不可用。\n' +
+      '请在妙搭编辑器打开该应用（或用宿主 goto https://miaoda.feishu.cn/app/<app_id> 等约 50s）唤醒，\n' +
+      '确认 sync-status 返回 200 后再执行本命令。',
   );
   restore();
   process.exit(1);
 }
 
-if (body && body.written) {
+if (result.status === 404) {
+  console.error(
+    '\n404：请求没有落到沙箱接口上。常见原因：\n' +
+      '  1) 宿主停在 miaoda.feishu.cn 等非沙箱域，相对路径打偏（用 send.cjs <uid> url 核对 *.aiforce.run）；\n' +
+      '  2) DevSyncModule 尚未合入并完成首次冷启动，或未注册在兜底路由模块之前。',
+  );
+  restore();
+  process.exit(1);
+}
+
+if (Array.isArray(body?.written)) {
   console.log(`已写入 ${body.written.length} 个：`);
   for (const item of body.written) console.log(`  ✓ ${item.path} (${item.bytes} bytes)`);
   if (body.skipped && body.skipped.length > 0) {
@@ -239,6 +279,14 @@ if (body && body.written) {
   }
 } else {
   console.log(result.body);
+}
+
+const remaining = new Set(files);
+if (result.status < 200 || result.status >= 300 || body?.ok === false || body?.skipped?.length ||
+    !Array.isArray(body?.written) || !body.written.every(f => remaining.delete(f.path)) || remaining.size) {
+  console.error('未确认全部文件写入，请核对 written 和 skipped。');
+  restore();
+  process.exit(1);
 }
 
 if (verify && result.verify && result.verify.length > 0) {

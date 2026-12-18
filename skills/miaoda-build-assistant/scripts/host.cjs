@@ -1,7 +1,7 @@
 // 常驻浏览器宿主：用本机 Chrome + 持久化 profile 保住登录态，轮询 cmds.jsonl 执行命令。
 // 启动：node scripts/host.cjs
 // 环境变量：
-//   MIAODA_AUTO_DIR        运行时目录（命令/结果/日志/截图），默认系统临时目录/miaoda-auto
+//   MIAODA_AUTO_DIR        运行时目录（命令/结果/日志/截图），默认 ~/.miaoda-auto
 //   MIAODA_CHROME_PROFILE  登录态 profile 目录，默认 ~/.miaoda-auto-chrome
 //   MIAODA_PAGE_MATCH      选页 URL 子串优先级，逗号分隔，默认 miaoda.feishu.cn,aiforce.run
 //   PLAYWRIGHT_MODULE      playwright 的 require 路径（默认自动探测）
@@ -47,7 +47,7 @@ function resolvePlaywright() {
 
 const { chromium } = resolvePlaywright();
 
-if (!fs.existsSync(ROOT)) fs.mkdirSync(ROOT, { recursive: true });
+if (!fs.existsSync(ROOT)) fs.mkdirSync(ROOT, { recursive: true, mode: 0o700 });
 
 // 单实例锁：两个宿主会共写 cmds/results，同一条命令被各取一次，一个回 OK 一个回 ERR，
 // 调用方随机拿到失败结果，看起来像「宿主没在跑」。锁文件存 pid，进程已死则接管。
@@ -64,7 +64,7 @@ if (fs.existsSync(LOCK)) {
   const holder = Number(String(fs.readFileSync(LOCK, 'utf8')).trim());
   if (holder && holder !== process.pid && alive(holder)) {
     console.error(
-      `已有宿主在运行（pid ${holder}），本次启动直接退出。\n` +
+      `已有宿主在运行（pid ${holder}，目录 ${ROOT}），本次启动直接退出。\n` +
         `要重启先结束它：kill ${holder}（Windows: taskkill /PID ${holder} /F），或删除 ${LOCK}`,
     );
     process.exit(0);
@@ -130,7 +130,7 @@ const pickPage = (context) => {
     });
   }
 
-  log(`launched, pages=${context.pages().length}, profile=${PROFILE}`);
+  log(`launched, pages=${context.pages().length}, runtime=${ROOT}, profile=${PROFILE}`);
   if (context.pages().length === 0) await context.newPage();
 
   let offset = 0;

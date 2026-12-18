@@ -2,13 +2,11 @@
 
 一个技能 + 一份经验库，解决同一个问题：**在妙搭（aiforce.run）上改代码，怎么让预览环境真的生效，以及怎么证明它生效了。**
 
-当前版本 **1.0.0** · [技能源码](skills/miaoda-build-assistant/SKILL.md) · [发布包](packages/miaoda-build-assistant-1.0.0.zip) · [校验值](packages/SHA256SUMS) · [经验库](experiences/README.md)
+当前版本 **1.1.0** · [技能源码](skills/miaoda-build-assistant/SKILL.md) · [发布包](packages/miaoda-build-assistant-1.1.0.zip) · [校验值](packages/SHA256SUMS) · [经验库](experiences/README.md)
 
 ## 先说结论
 
-妙搭预览沙箱**不会因为 `git push` 而拉代码**，沙箱里也**没有 git 凭证**。所以「改完代码页面没动」不是缓存问题，是改动根本没进沙箱。
-
-可行路径只有一条：
+在实测项目中，推送 Git 后仍需单独同步预览工作区。安装 dev-sync 后可按下列路径更新预览。
 
 ```
 本地文件 → POST /api/dev/write-files → 写沙箱工作区 → vite HMR / nest --watch 自动生效
@@ -16,23 +14,29 @@
 
 不重启沙箱，不需要人在编辑器里点按钮。首次需要一次冷启动把接口装进去，之后不再需要。
 
-## 30 秒上手
+## 从 1.0.0 升级
+
+停止旧宿主，用新版重新启动。默认队列目录改为 `~/.miaoda-auto`，自定义 MIAODA_AUTO_DIR 时保持两端一致。完整预览 URL 支持业务子路由。部分写入和无法验证的模块返回非零退出码。
+
+见[构建与验收清单](skills/miaoda-build-assistant/reference/engineering.md)，按改动检查版本、对账、缓存和通知。
+
+## 快速上手
 
 ```bash
 # 1) 装技能（WorkBuddy 用户级；也可直接复制到项目的 .agents/skills/）
 node skills/miaoda-build-assistant/scripts/install.cjs
 
-# 2) 首次：把 reference/deploy.md 里的 DevSyncController 提交、push，然后在编辑器重启一次沙箱
+# 2) 首次：把 reference/deploy.md 里的 DevSyncController 按项目流程同步到沙箱后冷启动，确认状态接口返回预期 JSON
 
 # 3) 常驻浏览器宿主（复用已登录的 Chrome）
 node skills/miaoda-build-assistant/scripts/host.cjs
 
-# 4) 之后每次改动
-node skills/miaoda-build-assistant/scripts/push.cjs --base <app_id> --root . client/src/pages/foo/Foo.tsx
+# 4) 另开终端，设置 PREVIEW_URL 为完整预览地址，PROJECT_ROOT 为业务项目根目录
+node skills/miaoda-build-assistant/scripts/push.cjs --base "$PREVIEW_URL" --root "$PROJECT_ROOT" client/src/pages/foo/Foo.tsx
 
-# 5) 证明线上是新代码
-node skills/miaoda-build-assistant/scripts/probe.cjs --base <app_id> --root . \
-  --file client/src/pages/foo/Foo.tsx --marker <本次新增的标识符>
+# 5) 检查预览模块标记
+node skills/miaoda-build-assistant/scripts/probe.cjs --base "$PREVIEW_URL" --root "$PROJECT_ROOT" \
+  --file client/src/pages/foo/Foo.tsx --marker "NewFeatureName"
 ```
 
 依赖：Node ≥ 22、Git、Playwright（用本机 Chrome）。技能自包含，无 npm 依赖。
@@ -44,6 +48,7 @@ skills/miaoda-build-assistant/    技能（唯一真相）
   SKILL.md                        流程、环境事实、判据、红线
   reference/
     deploy.md                     write-files 契约 + 服务端实现 + 安全守卫
+    engineering.md                版本、对账、缓存与通知验收
     verify.md                     判据强度、排障表、浏览器宿主
     platform.md                   环境区分、红线、多维表取数、平台自带技能
   scripts/                        host / send / push / probe / install / lib
@@ -70,6 +75,8 @@ tests/                            node --test（单测 + 仓库完整性）
 | 四个骗人的验证信号 | 长度漂移、`dirty` 基线、JSON 页、截图 |
 | 两个宿主互相踩踏 | 随机失败的根因与锁 |
 | 环境注入的空代理 | 线上全站出站失败，`proxy:false` 为何不生效 |
+| 预览返回 HTML | 核对实际域名和应用路径 |
+| PostgreSQL 22023 | 对账时间绑定与跨日边界 |
 | 多维表人员字段 | `id` 即 `open_id`，可直连 |
 
 投稿走 [Issue](https://github.com/huntian0727/miaoda-experiences/issues/new/choose)，或复制 [`experiences/_template.md`](experiences/_template.md) 提 PR。

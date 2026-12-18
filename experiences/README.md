@@ -49,3 +49,5 @@ YYYY-MM-DD-简短英文名.md
 | [browser-host-single-instance](2026-11-11-browser-host-single-instance.md) | 两个浏览器宿主互相踩踏 | 已验证 |
 | [bitable-person-open-id](2026-11-06-bitable-person-open-id.md) | 多维表人员字段可直接对齐 open_id | 已验证 |
 | [env-injected-proxy-bypass](2026-12-02-env-injected-proxy-bypass.md) | 线上出站被环境注入的空代理劫持，`proxy:false` 不生效 | 已验证 |
+| [preview-origin](2026-11-12-preview-origin.md) | 预览返回 200 却没有新页面 | 已验证 |
+| [postgres-time-binding](2026-12-11-postgres-time-binding.md) | 同步结束但 PostgreSQL 对账持续报 22023 | 待复核 |

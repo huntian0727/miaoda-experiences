@@ -2,7 +2,7 @@
 // 用法：node send.cjs <id> <op> [payload]
 //   op: url | title | goto | wait | click | type | press | count | text | eval | shot
 //   eval 的 payload 是 js 文件路径（别在命令行里塞多行 JS）；goto 是 URL
-// 环境变量：MIAODA_AUTO_DIR（默认系统临时目录/miaoda-auto）、MIAODA_AUTO_TIMEOUT（默认 180000）
+// 环境变量：MIAODA_AUTO_DIR（默认 ~/.miaoda-auto）、MIAODA_AUTO_TIMEOUT（默认 180000）
 const fs = require('fs');
 const path = require('path');
 const { runtimeDir } = require('./lib.cjs');
@@ -33,7 +33,10 @@ else if (op === 'shot') {
 } else if (op === 'press') cmd.keys = extra;
 else if (extra) cmd.text = extra;
 
-if (!fs.existsSync(ROOT)) fs.mkdirSync(ROOT, { recursive: true });
+if (!fs.existsSync(ROOT)) fs.mkdirSync(ROOT, { recursive: true, mode: 0o700 });
+
+// 显示编号可以重复，队列中的请求编号必须唯一。避免改写其他请求的回执。
+cmd.id = id + ':' + require('node:crypto').randomUUID();
 fs.appendFileSync(CMDS, JSON.stringify(cmd) + '\n');
 
 const deadline = Date.now() + TIMEOUT;
@@ -51,7 +54,7 @@ const timer = setInterval(() => {
     } catch (error) {
       continue;
     }
-    if (item.type === 'result' && item.id === id) {
+    if (item.type === 'result' && item.id === cmd.id) {
       clearInterval(timer);
       console.log(JSON.stringify(item.ok ? item.value : { error: item.value }, null, 2));
       process.exit(item.ok ? 0 : 1);
@@ -59,7 +62,9 @@ const timer = setInterval(() => {
   }
   if (Date.now() > deadline) {
     clearInterval(timer);
-    console.error(`TIMEOUT waiting for ${id}（宿主在跑吗？node scripts/host.cjs）`);
+    console.error(
+      `TIMEOUT waiting for ${id}（目录 ${ROOT}；请确认宿主在跑且 MIAODA_AUTO_DIR 一致：node scripts/host.cjs）`,
+    );
     process.exit(2);
   }
 }, 700);

@@ -1,6 +1,6 @@
 {
   "name": "miaoda-experiences",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "妙搭（aiforce.run）搭建技能与脱敏工程经验",
   "engines": { "node": ">=22" },
